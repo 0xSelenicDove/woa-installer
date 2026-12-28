@@ -22,6 +22,8 @@ tar xf ntfs-3g.tar.gz
   cp src/ntfs-3g "$OUT/ntfs-3g" && cp ntfsprogs/mkntfs "$OUT/mkntfs" &&
   cp ntfsprogs/ntfssecaudit "$OUT/ntfssecaudit")
 NTFS_SRC="$PWD/ntfs-3g-$NTFS_VER"
+# only the static library: with libntfs-3g.la beside it, libtool looks for it in the wrong folder
+NTFS_LIB="$PWD/ntfs-lib"; mkdir "$NTFS_LIB"; cp "$NTFS_SRC/libntfs-3g/.libs/libntfs-3g.a" "$NTFS_LIB/"
 
 # wimlib with NTFS-3G support applies an image straight to the partition, keeping permissions
 curl -fsSLO "https://wimlib.net/downloads/wimlib-$WIMLIB_VER.tar.gz"
@@ -30,7 +32,7 @@ tar xf "wimlib-$WIMLIB_VER.tar.gz"
   ./configure --host=aarch64-linux-gnu --disable-shared --enable-static --without-fuse \
     --with-ntfs-3g LDFLAGS=-static \
     LIBNTFS_3G_CFLAGS="-I$NTFS_SRC/include" \
-    LIBNTFS_3G_LIBS="-L$NTFS_SRC/libntfs-3g/.libs -lntfs-3g -lpthread" &&
+    LIBNTFS_3G_LIBS="-L$NTFS_LIB -lntfs-3g -lpthread" &&
   make -j"$(nproc)" LDFLAGS=-all-static &&
   cp wimlib-imagex "$OUT/wimlib-imagex")
 
