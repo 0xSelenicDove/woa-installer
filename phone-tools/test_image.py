@@ -75,7 +75,7 @@ def main(tools):
         (setup / "Windows" / "Panther" / "unattend.xml").write_text("<x/>")
         (setup / "Drivers").mkdir()
         (setup / "Drivers" / "x.inf").write_text("inf")
-        run(ntfs3g, "-o", "rw," + n.SETUP_MOUNT_OPTIONS, dst, mnt)
+        run(ntfs3g, "-o", "rw," + n.setup_mount_options(ph, str(t / "usermap")), dst, mnt)
         try:
             n.copy_overlay(ph, str(setup), str(mnt))
         finally:

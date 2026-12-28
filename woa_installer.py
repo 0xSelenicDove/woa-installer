@@ -1368,7 +1368,8 @@ def main(argv=None):
             apply_image(ph, tl, remote_wim, img["index"], parts["Windows"][0])
             ph.su("rm -f " + remote_wim, check=False, mutating=True)
             mount_vfat(ph, parts["ESP"][0], esp_mp)
-            mount_ntfs(ph, parts["Windows"][0], win_mp, tl, woa_ntfs.SETUP_MOUNT_OPTIONS)
+            options = woa_ntfs.setup_mount_options(ph, WORK + "/usermap")
+            mount_ntfs(ph, parts["Windows"][0], win_mp, tl, options)
             stream_tree(ph, str(esp_tree), esp_mp, "ESP")
             over_dev = WORK + "/overlay"
             ph.su("rm -rf %s; mkdir -p %s" % (over_dev, over_dev), mutating=True)

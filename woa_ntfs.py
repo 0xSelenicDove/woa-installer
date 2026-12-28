@@ -15,9 +15,9 @@ GENERIC_READ_EXECUTE = 0xA0000000
 INHERIT_ONLY = 0x08
 ACCESS_ALLOWED, ACCESS_DENIED = 0, 1
 BLOCK = 1024 * 1024
-# ntfs-3g mount options for adding files: new ones take their parent folder's Windows permissions
-# (`inherit` alone is ignored, and they come out with Everyone full control)
-SETUP_MOUNT_OPTIONS = "permissions,inherit"
+# ntfs-3g only gives new files their parent folder's permissions when it has a user mapping, and
+# `inherit` stops it building one itself, so without this line they get Everyone full control
+USER_MAPPING = "::S-1-5-21-3141592653-589793238-462643383-10000"
 
 # files every sandboxed app loads, and folders that must not be writable by everyone
 APP_FILES = ("/Windows/System32/ntdll.dll", "/Windows/System32/combase.dll",
@@ -138,6 +138,12 @@ def assert_unmounted(ph, dev):
     for line in ph.su("cat /proc/mounts", check=False).splitlines():
         if line.split(" ", 1)[0] in (dev, real):
             raise ImageError("%s is still mounted; unmount it and run the installer again" % dev)
+
+
+def setup_mount_options(ph, mapping_file):
+    """Write the user mapping and return the ntfs-3g options for adding files to the image."""
+    ph.su("echo %s > %s" % (USER_MAPPING, mapping_file), mutating=True)
+    return "inherit,usermapping=" + mapping_file
 
 
 def copy_overlay(ph, src_dir, win_mp):
