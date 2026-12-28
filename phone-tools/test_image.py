@@ -59,7 +59,7 @@ def main(tools):
             (windows / "System32").mkdir(parents=True)
             for path in n.APP_FILES:
                 (mnt / path.lstrip("/")).write_bytes(b"MZ")
-            for item in [windows] + sorted(windows.rglob("*")):
+            for item in [mnt, windows] + sorted(windows.rglob("*")):     # mnt: the volume root
                 os.setxattr(item, "system.ntfs_acl", descriptor())
         finally:
             run("umount", mnt)
@@ -75,7 +75,7 @@ def main(tools):
         (setup / "Windows" / "Panther" / "unattend.xml").write_text("<x/>")
         (setup / "Drivers").mkdir()
         (setup / "Drivers" / "x.inf").write_text("inf")
-        run(ntfs3g, "-o", "rw,inherit", dst, mnt)
+        run(ntfs3g, "-o", "rw," + n.SETUP_MOUNT_OPTIONS, dst, mnt)
         try:
             n.copy_overlay(ph, str(setup), str(mnt))
         finally:

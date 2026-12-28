@@ -15,6 +15,9 @@ GENERIC_READ_EXECUTE = 0xA0000000
 INHERIT_ONLY = 0x08
 ACCESS_ALLOWED, ACCESS_DENIED = 0, 1
 BLOCK = 1024 * 1024
+# ntfs-3g mount options for adding files: new ones take their parent folder's Windows permissions
+# (`inherit` alone is ignored, and they come out with Everyone full control)
+SETUP_MOUNT_OPTIONS = "permissions,inherit"
 
 # files every sandboxed app loads, and folders that must not be writable by everyone
 APP_FILES = ("/Windows/System32/ntdll.dll", "/Windows/System32/combase.dll",
