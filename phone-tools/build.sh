@@ -30,7 +30,7 @@ tar xf "wimlib-$WIMLIB_VER.tar.gz"
   ./configure --host=aarch64-linux-gnu --disable-shared --enable-static --without-fuse \
     --with-ntfs-3g LDFLAGS=-static \
     LIBNTFS_3G_CFLAGS="-I$NTFS_SRC/include" \
-    LIBNTFS_3G_LIBS="$NTFS_SRC/libntfs-3g/.libs/libntfs-3g.a -lpthread" &&
+    LIBNTFS_3G_LIBS="-L$NTFS_SRC/libntfs-3g/.libs -lntfs-3g -lpthread" &&
   make -j"$(nproc)" LDFLAGS=-all-static &&
   cp wimlib-imagex "$OUT/wimlib-imagex")
 
