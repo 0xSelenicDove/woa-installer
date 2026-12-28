@@ -59,7 +59,9 @@ STREAM_CHUNK = 512 * 1024 * 1024  # max bytes per `tar -x` on the device (bounds
 STREAM_CHUNK_MIN = 32 * 1024 * 1024
 TOOLS_REPO = "0xSelenicDove/woa-installer"      # releases carry phone-tools-aarch64.tar.gz
 TOOLS_ASSET = "phone-tools-aarch64.tar.gz"
-PHONE_TOOLS = ("mkntfs", "ntfs-3g", "mkfs.fat")  # static aarch64 binaries, see phone-tools/
+PHONE_TOOLS = ("mkntfs", "ntfs-3g", "mkfs.fat",          # static aarch64 binaries, see phone-tools/
+               "wimlib-imagex", "ntfssecaudit")
+WIM_SPARE = 1024 ** 3             # free space to leave on the device beyond the Windows image
 ESP_TYPE = uuid.UUID("C12A7328-F81F-11D2-BA4B-00A0C93EC93B")
 BASIC_TYPE = uuid.UUID("EBD0A0A2-B9E5-4433-87C0-68B6B72699C7")
 
@@ -725,10 +727,11 @@ def get_uefi_zip(path, dev, repo, sha256=None, require_checksum=False):
 # --------------------------------------------------------------------------- #
 # Device-side filesystem work
 # --------------------------------------------------------------------------- #
-def mount_ntfs(ph, dev, mp, tl=None):
+def mount_ntfs(ph, dev, mp, tl=None, options=""):
+    """`options` are extra ntfs-3g options (the kernel ntfs3 fallback ignores them)."""
     ph.su("mkdir -p " + mp, mutating=True)
     drv = (tl or {}).get("ntfs-3g", "ntfs-3g")
-    for cmd in ("%s -o rw,noatime %s %s" % (drv, dev, mp),
+    for cmd in ("%s -o rw,noatime%s %s %s" % (drv, "," + options if options else "", dev, mp),
                 "mount -t ntfs3 -o noatime %s %s" % (dev, mp)):
         if ph.dry:
             say("  [pre-check] su: " + cmd)
@@ -745,7 +748,7 @@ def mount_vfat(ph, dev, mp):
 
 
 def ensure_phone_tools(ph):
-    """Make mkntfs / ntfs-3g / mkfs.fat runnable on the device; returns {name: path}."""
+    """Make the PHONE_TOOLS runnable on the device; returns {name: path}."""
     found, missing = {}, []
     for t in PHONE_TOOLS:
         alt = {"mkntfs": "mkntfs mkfs.ntfs", "ntfs-3g": "ntfs-3g mount.ntfs",
@@ -762,7 +765,7 @@ def ensure_phone_tools(ph):
     if src is None:
         d = CACHE / "phone-tools"
         tgz = CACHE / TOOLS_ASSET
-        if not d.exists():
+        if not all((d / t).is_file() or (d / "bin" / t).is_file() for t in missing):
             base = "https://github.com/%s/releases/latest/download/" % TOOLS_REPO
             download(base + TOOLS_ASSET, tgz, "NTFS/FAT tools for the device")
             download(base + TOOLS_ASSET + ".sha256", CACHE / (TOOLS_ASSET + ".sha256"), "checksum")
@@ -770,7 +773,7 @@ def ensure_phone_tools(ph):
             if hashlib.sha256(tgz.read_bytes()).hexdigest() != want:
                 tgz.unlink()
                 raise Fail("device tools checksum mismatch")
-            d.mkdir(parents=True)
+            d.mkdir(parents=True, exist_ok=True)
             with tarfile.open(tgz) as tf:
                 tf.extractall(d)
         src = d
@@ -822,6 +825,45 @@ def chunk_size(ph):
     except (IndexError, ValueError):
         return STREAM_CHUNK
     return max(STREAM_CHUNK_MIN, min(STREAM_CHUNK, kb * 1024 // 4))
+
+
+def send_image(ph, wim, remote):
+    """Check for room, then copy the WIM to the device (the pre-check only checks)."""
+    size = os.path.getsize(wim)
+    out = ph.su("df -Pk /data/local/tmp", check=False).split()
+    try:
+        free = int(out[-3]) * 1024
+    except (IndexError, ValueError):
+        raise Fail("Could not read the free space on the device.")
+    say("  Windows image: %s to copy, %s free on the device" % (human(size), human(free)))
+    if free < size + WIM_SPARE:
+        raise Fail("Not enough free space on the device: need %s. Free some space in Android "
+                   "and run again." % human(size + WIM_SPARE))
+    if ph.dry:
+        say("  [pre-check] would copy the image to " + remote)
+        return
+    ph.su("mkdir -p " + WORK)
+    last = [0.0]
+
+    def progress(sent):
+        if time.time() - last[0] > 2:
+            last[0] = time.time()
+            print("\r  %s / %s" % (human(sent), human(size)), end="", flush=True)
+
+    woa_ntfs.send_file(ph, wim, remote, lambda: chunk_size(ph), progress)
+    print()
+
+
+def apply_image(ph, tl, wim, index, dev):
+    """Apply the WIM to the unmounted partition, which keeps the Windows permissions."""
+    if not ph.dry:
+        woa_ntfs.assert_unmounted(ph, dev)
+    cmd = "%s apply %s %d %s" % (tl["wimlib-imagex"], wim, index, dev)
+    say("  applying the image to %s (this takes a while) ..." % dev)
+    if ph.dry:
+        say("  [pre-check] su: " + cmd)
+        return
+    run_stream([ph.t.adb, "shell", "su -c '%s'" % cmd])
 
 
 def stream_tree(ph, src, dest_cmd_dir, label, esp=False):
@@ -1284,42 +1326,54 @@ def main(argv=None):
                 tree = tmp / "win"
                 tree.mkdir()
                 img_name = img["name"]
-                if ARGS.dry_run:
-                    say("  [pre-check] extracting only Windows/Boot to test the ESP layout ...")
-                    (tree / "Windows").mkdir()
-                    run_stream([tools.wimlib, "extract", str(wim), str(img["index"]),
-                                "/Windows/Boot", "--dest-dir", str(tree / "Windows"), "--no-acls"])
-                    (tree / "Windows" / "System32" / "config").mkdir(parents=True)
-                    run_stream([tools.wimlib, "extract", str(wim), str(img["index"]),
-                                "/Windows/System32/config/BCD-Template", "--dest-dir",
-                                str(tree / "Windows" / "System32" / "config"), "--no-acls"])
-                else:
-                    say("  extracting the image (this takes a while) ...")
-                    run_stream([tools.wimlib, "apply", str(wim), str(img["index"]), str(tree),
-                                "--no-acls"])
+                say("  extracting the boot files ...")
+                for src in ("/Windows/Boot", "/Windows/System32/config/BCD-Template",
+                            "/Windows/System32/winload.efi"):
+                    dest = tree / Path(src.lstrip("/")).parent
+                    dest.mkdir(parents=True, exist_ok=True)
+                    run_stream([tools.wimlib, "extract", str(wim), str(img["index"]), src,
+                                "--dest-dir", str(dest), "--no-acls"])
+                if wim.suffix.lower() == ".swm":
+                    raise Fail("Split images (install.swm) are not supported. Use an ISO with "
+                               "install.wim or install.esd.")
+                # copied while the ISO is mounted, and before anything on the device is erased
+                remote_wim = WORK + "/" + wim.name.lower()
+                send_image(ph, str(wim), remote_wim)
 
             step("5/6", "Writing Windows to the device")
             esp_mp, win_mp = WORK + "/esp", WORK + "/win"
             bcd = resolve_bcd(ph, ARGS.bcd, parts["ESP"][0], esp_mp, tree, img_name, tmp)
+            overlay = tmp / "overlay"           # our own files, added after the image is applied
+            overlay.mkdir()
+            extra_checks = []
             if not ARGS.no_unattend:
                 xml = build_unattend(ARGS.user, ARGS.password, ARGS.hostname, ARGS.locale,
                                      ARGS.timezone, bool(ARGS.drivers), ARGS.language)
-                write_unattend(tree, xml)
+                write_unattend(overlay, xml)
+                extra_checks.append("/Windows/Panther/unattend.xml")
                 say("  unattended first boot: account '%s', no network/privacy screens, autologon"
                     % ARGS.user)
             if ARGS.drivers:
-                say("  bundling %d driver package(s) from %s" % (copy_drivers(tree, ARGS.drivers), ARGS.drivers))
+                say("  bundling %d driver package(s) from %s" % (copy_drivers(overlay, ARGS.drivers), ARGS.drivers))
+                extra_checks.append("/Drivers")
             esp_tree = tmp / "esp"
             esp_tree.mkdir()
             build_esp_tree(tree, bcd, esp_tree)
             for mp in (esp_mp, win_mp):
                 ph.su("umount %s" % mp, check=False, mutating=True)
             tl = ensure_phone_tools(ph)
+            if not ph.dry:                      # the pre-check does not unmount anything
+                woa_ntfs.assert_unmounted(ph, parts["Windows"][0])
             format_partitions(ph, parts, tl)
+            apply_image(ph, tl, remote_wim, img["index"], parts["Windows"][0])
+            ph.su("rm -f " + remote_wim, check=False, mutating=True)
             mount_vfat(ph, parts["ESP"][0], esp_mp)
-            mount_ntfs(ph, parts["Windows"][0], win_mp, tl)
+            mount_ntfs(ph, parts["Windows"][0], win_mp, tl, "inherit")
             stream_tree(ph, str(esp_tree), esp_mp, "ESP")
-            stream_tree(ph, str(tree), win_mp, "Windows")
+            over_dev = WORK + "/overlay"
+            ph.su("rm -rf %s; mkdir -p %s" % (over_dev, over_dev), mutating=True)
+            stream_tree(ph, str(overlay), over_dev, "setup files")
+            woa_ntfs.copy_overlay(ph, over_dev, win_mp)
             if not ph.dry:
                 for f, where in ((win_mp + "/Windows/System32/winload.efi", "winload.efi"),
                                  (esp_mp + "/EFI/Microsoft/Boot/bootmgfw.efi", "bootmgfw.efi"),
@@ -1328,6 +1382,10 @@ def main(argv=None):
                         raise Fail("verification failed: %s missing on the device" % where)
             ph.su("sync", mutating=True)
             ph.su("umount %s; umount %s" % (esp_mp, win_mp), check=False, mutating=True)
+            if not ph.dry:
+                woa_ntfs.assert_unmounted(ph, parts["Windows"][0])
+                woa_ntfs.check_permissions(ph, tl["ntfssecaudit"], parts["Windows"][0], extra_checks)
+                say("  Windows file permissions checked.")
             say("  [pre-check] nothing written." if ph.dry else "  Windows files written and verified.")
         else:
             step("4/6", "Skipping Windows (--skip-windows)")
@@ -1336,8 +1394,13 @@ def main(argv=None):
         step("6/6", "Installing UEFI into the other boot slot")
         install_uefi(ph, uefi)
         ph.su("rm -rf " + WORK, check=False, mutating=True)
+    except woa_ntfs.ImageError as e:
+        raise Fail(str(e))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+        if not ARGS.skip_windows:           # never leave the multi-GB image on the device
+            ph.su("rm -rf %s/install.wim %s/install.esd %s/overlay" % (WORK, WORK, WORK),
+                  check=False, mutating=True)
 
     if ARGS.dry_run:
         say("\nPre-check finished. Nothing on the device was changed.")

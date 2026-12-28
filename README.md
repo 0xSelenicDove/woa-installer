@@ -6,6 +6,9 @@ You supply a **Windows 11 ARM64 ISO** and, for your device, a **UEFI installer z
 
 > The installer is device-agnostic, but the UEFI firmware is not: Windows only boots on a device if someone has ported edk2 to it. The installer refuses a zip whose target device name does not match the connected one (`--force-device` overrides).
 
+> [!WARNING]
+> **Known issue:** releases up to v0.1.17 do not preserve Windows file permissions. The Start menu, search and taskbar menus may not open, and any program can modify Windows system files. Avoid using these installs for sensitive accounts. A fix is in progress. **If you already installed with one of these versions, your Windows is affected.**
+
 ## Before you start
 
 * Unlocked bootloader, Magisk root (grant the `adb shell` user superuser), USB debugging on.
@@ -56,7 +59,9 @@ By default the installer writes an `unattend.xml` into the Windows image so the 
 
 ## NTFS and FAT on the device
 
-Android has no NTFS-3G, so the installer pushes static aarch64 `mkntfs`, `ntfs-3g` and `mkfs.fat` if the device lacks them. They come from this repo's release asset `phone-tools-aarch64.tar.gz` (checksum-verified), built by `.github/workflows/phone-tools.yml` / `phone-tools/build.sh`, or from a folder via `--phone-tools DIR`. Both partitions are formatted fresh (NTFS quick-format with the device's sector size).
+Android has no NTFS-3G, so the installer pushes static aarch64 `mkntfs`, `ntfs-3g`, `ntfssecaudit`, `wimlib-imagex` and `mkfs.fat` if the device lacks them. They come from this repo's release asset `phone-tools-aarch64.tar.gz` (checksum-verified), built by `.github/workflows/phone-tools.yml` / `phone-tools/build.sh`, or from a folder via `--phone-tools DIR`. Both partitions are formatted fresh (NTFS quick-format with the device's sector size).
+
+The Windows image (`install.wim` / `install.esd`, several GB) is copied to `/data/local/tmp` and applied by `wimlib-imagex` straight to the unmounted Windows partition, which keeps the NTFS permissions and owners. The installer then reads them back and stops if sandboxed apps cannot run system files or `Everyone` has full control, and deletes the copy. Android needs room for the image plus 1 GB.
 
 ## BCD (boot configuration)
 
@@ -82,8 +87,8 @@ A normal Windows install runs `bcdboot`, which builds `\EFI\Microsoft\Boot\BCD` 
 Tested end to end, from the wizard, on one device: a Redmi K40S / POCO F4 (`munch`, 12 GB, Magisk root, 4096-byte sectors) with an ARM64 Windows 11 IoT Enterprise LTSC 2024 ISO. The install ran, Windows setup finished unattended, signed in automatically and reached the desktop. Other devices and images are untested, so run `--pre-check` first.
 
 Things worth knowing:
-* **Copy speed vs. memory:** the Windows tree is streamed in chunks (a quarter of the device's free memory, 32-512 MB), with a `sync` between them. One long stream lets `adbd` queue the whole copy in RAM, which crashed the test phone after about 9 GB.
+* **Copy speed vs. memory:** the Windows image is copied in chunks (a quarter of the device's free memory, 32-512 MB), with a `sync` between them. One long stream lets `adbd` queue the whole copy in RAM, which crashed the test phone after about 9 GB.
 * **Blue screen at shutdown:** on `munch`, Windows ends every restart and shutdown with `INTERNAL_POWER_ERROR` at the very last step. It is a firmware issue, not a failed install: hold the power button to restart and setup carries on.
 * **Failed first boot:** if first-boot setup fails once, Windows records it and later boots keep failing ("restart the installation"). Patching that state did not recover; reinstalling does.
 
-`tests/` check the GPT editor, unattend.xml, repo parsing, checksums, the chunked streaming and the BCD builder and validator (set `WOA_BCD_TEMPLATE` to the image's `BCD-Template` for the hive tests). Known limits: files are copied with `tar` (NTFS ACLs from the image are not preserved), and no Qualcomm driver injection is done.
+`tests/` check the GPT editor, unattend.xml, repo parsing, checksums, the chunked streaming, the WIM upload and permission check, and the BCD builder and validator (set `WOA_BCD_TEMPLATE` to the image's `BCD-Template` for the hive tests). Known limits: no Qualcomm driver injection is done, and split images (`install.swm`) are not supported.

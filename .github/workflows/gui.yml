@@ -20,6 +20,7 @@ jobs:
       - run: python tests/test_gpt.py
       - run: python tests/test_bcd.py
       - run: python tests/test_stream.py
+      - run: python tests/test_ntfs.py
       - run: pyinstaller --onefile --windowed --name woa-installer woa_gui.py
       - name: Package (macOS dmg)
         if: runner.os == 'macOS'

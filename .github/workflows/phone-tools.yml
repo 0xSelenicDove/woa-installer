@@ -5,13 +5,15 @@ on:
     tags: ["v*"]
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm      # aarch64, so the built tools can be tested here
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu make file curl autoconf automake libtool pkg-config gettext libgcrypt20-dev
+      - run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu gcc make file curl autoconf automake libtool pkg-config gettext libgcrypt20-dev
       - run: sh phone-tools/build.sh
+      - name: Apply an image and check its permissions
+        run: sudo python3 phone-tools/test_image.py dist/stage
       - uses: actions/upload-artifact@v4
         with:
           name: phone-tools
